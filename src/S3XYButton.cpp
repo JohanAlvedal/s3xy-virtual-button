@@ -159,8 +159,9 @@ static void notifyBytes(const uint8_t* data, size_t len) {
   uint16_t h = g_connHandle.load();
   if (h == BLE_HS_CONN_HANDLE_NONE) return;
   xSemaphoreTake(g_notifyLock, portMAX_DELAY);
-  g_notify->notify(data, len, h);
+  bool ok = g_notify->notify(data, len, h);
   xSemaphoreGive(g_notifyLock);
+  if (!ok) S3XY_LOGF("Notify failed (%u bytes)", (unsigned)len);
 }
 
 static void apply_identity(uint8_t index) {
@@ -326,7 +327,7 @@ void s3xy_start_advertising() {
   g_advertiseRequested = true;
   if (!g_connected) {
     apply_identity(g_active.load());  // re-apply in case the host was reset
-    NimBLEDevice::startAdvertising();
+    if (!NimBLEDevice::startAdvertising()) S3XY_LOGF("Advertising failed to start");
   }
 }
 

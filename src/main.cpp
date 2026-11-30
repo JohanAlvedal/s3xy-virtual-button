@@ -12,6 +12,9 @@ static_assert(NUM_BUTTONS >= 1 && NUM_BUTTONS <= S3XY_MAX_IDENTITIES, "1..S3XY_M
 
 constexpr uint32_t DEBOUNCE_MS = 30, DOUBLE_MS = 300, LONG_MS = 700;
 constexpr uint32_t TIMEOUT_MS = 5000, FLUSH_MS = 250, PAIR_MS = 30000, CLOSE_MS = 500;
+// If the Commander does not send B6 on a bonded reconnect, send anyway once the
+// link has been encrypted and subscribed for this long.
+constexpr uint32_t B6_GRACE_MS = 400;
 
 enum class Mode { Idle, Pair, Gesture, Pending, Flush, Closing };
 enum class Action { Single, Double, Long };
@@ -29,6 +32,8 @@ static uint8_t owner = 0;
 static uint8_t serialTarget = 0;
 static uint32_t started = 0, phaseAt = 0, pressedAt = 0, releasedAt = 0;
 static bool held = false, second = false, waitingSecond = false;
+static bool linkReady = false;
+static uint32_t linkReadyAt = 0;
 
 static bool elapsed(uint32_t now, uint32_t then, uint32_t ms) {
   return now - then >= ms;
@@ -50,6 +55,7 @@ static bool beginSession(uint8_t button, Mode next) {
   }
   owner = button;
   started = millis();
+  linkReady = false;
   mode = next;
   s3xy_start_advertising();
   Serial.printf("[%lu ms] Button %u: advertising requested\n", started, button + 1);
@@ -94,6 +100,26 @@ static void onRelease(uint8_t b, uint32_t now) {
     waitingSecond = true;
     releasedAt = now;
   }
+}
+
+// Ready to send: notifications enabled and either B6 received, or the link has
+// been encrypted + subscribed for B6_GRACE_MS without B6.
+static bool sendNow(uint32_t now) {
+  bool link = s3xy_ready() && s3xy_encrypted();
+  if (!link) {
+    linkReady = false;
+    return false;
+  }
+  if (!linkReady) {
+    linkReady = true;
+    linkReadyAt = now;
+  }
+  if (s3xy_initialized()) return true;
+  if (elapsed(now, linkReadyAt, B6_GRACE_MS)) {
+    Serial.printf("[%lu ms] No B6 within %lu ms on encrypted link; sending anyway\n", now, B6_GRACE_MS);
+    return true;
+  }
+  return false;
 }
 
 void setup() {
@@ -175,10 +201,10 @@ void loop() {
   now = millis();
   if (mode == Mode::Pending) {
     if (elapsed(now, started, TIMEOUT_MS)) {
-      Serial.printf("[%lu ms] Timeout: button %u command dropped (connected=%d subscribed=%d B6=%d)\n", now,
-                    owner + 1, s3xy_connected(), s3xy_ready(), s3xy_initialized());
+      Serial.printf("[%lu ms] Timeout: button %u command dropped (connected=%d subscribed=%d encrypted=%d B6=%d)\n",
+                    now, owner + 1, s3xy_connected(), s3xy_ready(), s3xy_encrypted(), s3xy_initialized());
       closeSession();
-    } else if (s3xy_ready() && s3xy_initialized()) {
+    } else if (sendNow(now)) {
       if (action == Action::Single) s3xy_send_single();
       else if (action == Action::Double) s3xy_send_double();
       else s3xy_send_long();
