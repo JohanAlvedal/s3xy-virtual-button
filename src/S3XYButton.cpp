@@ -14,7 +14,8 @@ int ble_store_config_write(int obj_type, const union ble_store_value* val);
 int ble_store_config_delete(int obj_type, const union ble_store_key* key);
 }
 
-#define S3XY_LOGF(fmt, ...) Serial.printf("[%lu ms] " fmt "\n", millis(), ##__VA_ARGS__)
+#include "FlashLog.h"
+#define S3XY_LOGF(fmt, ...) flog(fmt, ##__VA_ARGS__)
 
 // ---- UUIDs ----
 static const char* SERVICE_UUID = "00003d46-87d2-479e-7e45-8551415a6de1";
@@ -221,9 +222,9 @@ class IdCB : public NimBLECharacteristicCallbacks {
     const uint8_t* data = v.data();
     size_t len = v.size();
 
-    Serial.printf("[%lu ms] ID write (%u):", millis(), (unsigned)len);
-    for (size_t i = 0; i < len; ++i) Serial.printf(" %02X", data[i]);
-    Serial.println();
+    char hex[3 * 20 + 1] = "";
+    for (size_t i = 0; i < len && i < 20; ++i) snprintf(hex + 3 * i, 4, " %02X", data[i]);
+    S3XY_LOGF("ID write (%u):%s", (unsigned)len, hex);
 
     if (len == 1 && data[0] == 0xB6) {
       const uint8_t resp[] = {0xC7, 0x00, 0x01};
@@ -399,7 +400,7 @@ bool s3xy_forget_identity(uint8_t index) {
 
 void s3xy_print_identities() {
   for (uint8_t i = 0; i < g_count; ++i) {
-    Serial.printf("  button %u: addr %s (random static), id %.10s, bonds %d%s\n", i + 1,
+    flog("button %u: addr %s (random static), id %.10s, bonds %d%s\n", i + 1,
                   addr_str(g_addr[i]).c_str(), (const char*)g_buttonId[i], count_bonds(i),
                   i == g_active.load() ? "  <- active" : "");
   }

@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include "FlashLog.h"
 #include "S3XYButton.h"
 
 // Each physical button is its own virtual S3XY Button (own BLE address + bond).
@@ -11,7 +12,11 @@ constexpr uint8_t NUM_BUTTONS = sizeof(PINS) / sizeof(PINS[0]);
 static_assert(NUM_BUTTONS >= 1 && NUM_BUTTONS <= S3XY_MAX_IDENTITIES, "1..S3XY_MAX_IDENTITIES buttons");
 
 constexpr uint32_t DEBOUNCE_MS = 30, DOUBLE_MS = 300, LONG_MS = 700;
-constexpr uint32_t TIMEOUT_MS = 5000, FLUSH_MS = 250, PAIR_MS = 30000, CLOSE_MS = 500;
+// How long a press waits for the Commander to connect before it is dropped.
+#ifndef S3XY_TIMEOUT_MS
+#define S3XY_TIMEOUT_MS 15000
+#endif
+constexpr uint32_t TIMEOUT_MS = S3XY_TIMEOUT_MS, FLUSH_MS = 250, PAIR_MS = 30000, CLOSE_MS = 500;
 // If the Commander does not send B6 on a bonded reconnect, send anyway once the
 // link has been encrypted and subscribed for this long.
 constexpr uint32_t B6_GRACE_MS = 400;
@@ -33,6 +38,7 @@ static uint8_t serialTarget = 0;
 static uint32_t started = 0, phaseAt = 0, pressedAt = 0, releasedAt = 0;
 static bool held = false, second = false, waitingSecond = false;
 static bool linkReady = false;
+static bool sawConnect = false;
 static uint32_t linkReadyAt = 0;
 
 static bool elapsed(uint32_t now, uint32_t then, uint32_t ms) {
@@ -50,28 +56,30 @@ static void closeSession() {
 
 static bool beginSession(uint8_t button, Mode next) {
   if (!s3xy_select_identity(button)) {
-    Serial.printf("[%lu ms] Could not switch to button %u (BLE busy)\n", millis(), button + 1);
+    flog("Could not switch to button %u (BLE busy)", button + 1);
     return false;
   }
   owner = button;
   started = millis();
   linkReady = false;
+  sawConnect = false;
   mode = next;
   s3xy_start_advertising();
-  Serial.printf("[%lu ms] Button %u: advertising requested\n", started, button + 1);
+  flog("Button %u: advertising requested", button + 1);
   return true;
 }
 
 static void queueAction(Action a) {
   action = a;
   mode = Mode::Pending;
-  Serial.printf("[%lu ms] Button %u gesture: %s\n", millis(), owner + 1, actionName(a));
+  flog("Button %u gesture: %s", owner + 1, actionName(a));
 }
 
 static void printHelp() {
   Serial.printf("Buttons: %u. Serial: 1-%u = choose button, a = pair window, p/d/l = single/double/long,\n",
                 NUM_BUTTONS, NUM_BUTTONS);
-  Serial.println("         s = stop, i = status, f = forget bonds of chosen button");
+  Serial.println("         s = stop, i = status, f = forget bonds of chosen button,");
+  Serial.println("         L = show log saved in flash, C = clear saved log");
 }
 
 static void onPress(uint8_t b, uint32_t now) {
@@ -87,7 +95,7 @@ static void onPress(uint8_t b, uint32_t now) {
     held = true;
     pressedAt = now;
   } else {
-    Serial.printf("[%lu ms] Button %u press ignored (session for button %u busy)\n", now, b + 1, owner + 1);
+    flog("Button %u press ignored (session for button %u busy)", b + 1, owner + 1);
   }
 }
 
@@ -108,6 +116,7 @@ static bool sendNow(uint32_t now) {
   bool link = s3xy_ready() && s3xy_encrypted();
   if (!link) {
     linkReady = false;
+  sawConnect = false;
     return false;
   }
   if (!linkReady) {
@@ -116,7 +125,7 @@ static bool sendNow(uint32_t now) {
   }
   if (s3xy_initialized()) return true;
   if (elapsed(now, linkReadyAt, B6_GRACE_MS)) {
-    Serial.printf("[%lu ms] No B6 within %lu ms on encrypted link; sending anyway\n", now, B6_GRACE_MS);
+    flog("No B6 within %lu ms on encrypted link; sending anyway", B6_GRACE_MS);
     return true;
   }
   return false;
@@ -126,6 +135,7 @@ void setup() {
   Serial.begin(115200);
   uint32_t end = millis() + 1500;
   while (!Serial && millis() < end) delay(10);
+  flog_begin();
 
   for (uint8_t i = 0; i < NUM_BUTTONS; ++i) {
     pinMode(PINS[i], INPUT_PULLUP);
@@ -179,49 +189,68 @@ void loop() {
                     int(mode), serialTarget + 1, s3xy_identity() + 1, s3xy_connected(), s3xy_ready(),
                     s3xy_initialized(), s3xy_encrypted());
       s3xy_print_identities();
+    } else if (c == 'L') {
+      flog_dump();
+    } else if (c == 'C') {
+      flog_clear();
     } else if (c == 'h' || c == '?') {
       printHelp();
     } else if (c >= '1' && c < '1' + NUM_BUTTONS) {
       serialTarget = c - '1';
       Serial.printf("Serial commands now act on button %u\n", serialTarget + 1);
+    } else if (mode == Mode::Pair && (c == 'p' || c == 'd' || c == 'l')) {
+      // Send on the connection that is already open in the pair window.
+      started = millis();
+      queueAction(c == 'p' ? Action::Single : c == 'd' ? Action::Double : Action::Long);
     } else if (mode == Mode::Idle) {
       if (c == 'a') {
         if (beginSession(serialTarget, Mode::Pair))
-          Serial.printf("Pair window open for button %u (%lu s)\n", serialTarget + 1, PAIR_MS / 1000);
+          flog("Pair window open for button %u (%lu s)", serialTarget + 1, PAIR_MS / 1000);
       } else if (c == 'p' || c == 'd' || c == 'l') {
         if (beginSession(serialTarget, Mode::Pending))
           queueAction(c == 'p' ? Action::Single : c == 'd' ? Action::Double : Action::Long);
       } else if (c == 'f') {
-        Serial.printf("Forget bonds of button %u: %s\n", serialTarget + 1,
+        flog("Forget bonds of button %u: %s", serialTarget + 1,
                       s3xy_forget_identity(serialTarget) ? "done" : "failed (busy)");
       }
     }
   }
 
   now = millis();
+  if (mode != Mode::Idle && mode != Mode::Closing && !sawConnect && s3xy_connected()) {
+    sawConnect = true;
+    flog("Button %u: Commander connected %lu ms after advertising started", owner + 1,
+                  now - started);
+  }
   if (mode == Mode::Pending) {
     if (elapsed(now, started, TIMEOUT_MS)) {
-      Serial.printf("[%lu ms] Timeout: button %u command dropped (connected=%d subscribed=%d encrypted=%d B6=%d)\n",
-                    now, owner + 1, s3xy_connected(), s3xy_ready(), s3xy_encrypted(), s3xy_initialized());
+      flog("Timeout: button %u command dropped (connected=%d subscribed=%d encrypted=%d B6=%d)", owner + 1, s3xy_connected(), s3xy_ready(), s3xy_encrypted(), s3xy_initialized());
       closeSession();
     } else if (sendNow(now)) {
       if (action == Action::Single) s3xy_send_single();
       else if (action == Action::Double) s3xy_send_double();
       else s3xy_send_long();
-      Serial.printf("[%lu ms] Button %u %s submitted after %lu ms (not delivery confirmation)\n", millis(),
-                    owner + 1, actionName(action), millis() - started);
+      flog("Button %u %s submitted after %lu ms (not delivery confirmation)", owner + 1, actionName(action), millis() - started);
       mode = Mode::Flush;
       phaseAt = millis();
     }
   } else if (mode == Mode::Flush && elapsed(now, phaseAt, FLUSH_MS)) {
     closeSession();
   } else if (mode == Mode::Pair && elapsed(now, started, PAIR_MS)) {
-    Serial.println("Pair window closed");
+    flog("Pair window closed");
     closeSession();
   } else if (mode == Mode::Closing && !s3xy_connected() && elapsed(now, phaseAt, CLOSE_MS)) {
     s3xy_stop_advertising();
     mode = Mode::Idle;
-    Serial.printf("[%lu ms] Idle\n", millis());
+    flog("Idle");
+    flog_flush();  // save this press to flash
+  }
+
+  // Save other lines (boot, status, pairing) while nothing time-critical runs.
+  static uint32_t lastFlush = 0;
+  if (mode == Mode::Idle && elapsed(now, lastFlush, 2000)) {
+    lastFlush = now;
+    flog_flush();
   }
   delay(2);
 }
