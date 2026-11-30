@@ -2,7 +2,14 @@
 #include <stdint.h>
 
 // Init as spoofed button. Optional custom name.
-void s3xy_begin(const char* deviceName = "ENH_BTN");
+void s3xy_begin(const char* deviceName = "ENH_BTN", bool autoAdvertise = true);
+
+// Experimental connection control.
+void s3xy_start_advertising();
+void s3xy_stop_advertising();
+void s3xy_disconnect();
+bool s3xy_connected();
+bool s3xy_initialized();
 
 // Call occasionally (okay to skip).
 void s3xy_loop();

@@ -1,6 +1,7 @@
 #include "S3XYButton.h"
 
 #include <Arduino.h>
+#include <atomic>
 #include <BLE2902.h>
 #include <BLEDevice.h>
 #include <BLESecurity.h>
@@ -42,8 +43,11 @@ static const char* CHAR_ID_UUID = "00003d49-87d2-479e-7e45-8551415a6de1";
 static BLEServer* g_server = nullptr;
 static BLECharacteristic* g_notify = nullptr;
 static BLECharacteristic* g_id = nullptr;
-static bool g_connected = false;
-static bool g_subscribed = false;
+static std::atomic<bool> g_connected{false};
+static std::atomic<bool> g_subscribed{false};
+static std::atomic<bool> g_initialized{false};
+static std::atomic<bool> g_advertiseRequested{false};
+static std::atomic<uint16_t> g_connId{0};
 
 // Default ID (edit via s3xy_set_id)
 static uint8_t g_buttonId[10] = {'S', 'A', 'B', 'R', 'I', 'N', 'A', 'S', 'N', 'S'};
@@ -72,14 +76,17 @@ class SecCB : public BLESecurityCallbacks {
     return true;
   }
   void onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl) override {
-    S3XY_LOG(cmpl.success ? "Bonded" : "Bond failed");
+    S3XY_LOGF("[%lu ms] Authentication: %s\n", millis(), cmpl.success ? "OK" : "failed");
   }
 };
 
 class ServerCB : public BLEServerCallbacks {
-  void onConnect(BLEServer*) override {
+  void onConnect(BLEServer*, esp_ble_gatts_cb_param_t* param) override {
+    g_connId = param->connect.conn_id;
+    g_subscribed = false;
+    g_initialized = false;
     g_connected = true;
-    S3XY_LOG("Connected");
+    S3XY_LOGF("[%lu ms] Connected\n", millis());
     const uint8_t poke = 0x00;
     notifyBytes(&poke, 1);
     if (g_onConnect) g_onConnect();
@@ -87,9 +94,10 @@ class ServerCB : public BLEServerCallbacks {
   void onDisconnect(BLEServer*) override {
     g_connected = false;
     g_subscribed = false;
-    S3XY_LOG("Disconnected");
+    g_initialized = false;
+    S3XY_LOGF("[%lu ms] Disconnected\n", millis());
     if (g_onDisconnect) g_onDisconnect();
-    BLEDevice::startAdvertising();
+    if (g_advertiseRequested) BLEDevice::startAdvertising();
   }
 };
 
@@ -99,7 +107,7 @@ class CccdCB : public BLEDescriptorCallbacks {
     size_t len = d->getLength();
 
     g_subscribed = len >= 1 && (value[0] & 0x01);
-    S3XY_LOG(g_subscribed ? "Notifications enabled" : "Notifications disabled");
+    S3XY_LOGF("[%lu ms] Notifications %s\n", millis(), g_subscribed ? "enabled" : "disabled");
   }
 };
 
@@ -119,10 +127,12 @@ class IDCB : public BLECharacteristicCallbacks {
     if (len == 1 && data[0] == 0xB6) {  // Set mode ?
       const uint8_t resp[] = {0xC7, 0x00, 0x01};
       notifyBytes(resp, sizeof(resp));
-      S3XY_LOG("Commander initialized success");
+      g_initialized = true;
+      S3XY_LOGF("[%lu ms] Commander initialization request\n", millis());
     } else if (len == 1 && data[0] == 0xA1) {  // Disconnect request
       S3XY_LOG("Unpair -> disconnect");
-      g_server->disconnect(0);
+      g_advertiseRequested = false;
+      g_server->disconnect(g_connId.load());
     } else if (len == 4 && data[0] == 0xA4) {  // Rename request
       const uint8_t resp[] = {0xA4, 0x00, data[1], data[2]};
       notifyBytes(resp, sizeof(resp));
@@ -132,7 +142,7 @@ class IDCB : public BLECharacteristicCallbacks {
 };
 
 // ---- Public API ----
-void s3xy_begin(const char* deviceName) {
+void s3xy_begin(const char* deviceName, bool autoAdvertise) {
   Serial.begin(115200);
 #if S3XY_HAS_USB
   uint32_t end = millis() + 1000;
@@ -181,9 +191,8 @@ void s3xy_begin(const char* deviceName) {
   adv->setAdvertisementData(advData);
   adv->setScanResponseData(scanResp);
   adv->setScanResponse(true);
-  BLEDevice::startAdvertising();
-
-  S3XY_LOG("Advertising as spoofed S3XY button");
+  if (autoAdvertise) s3xy_start_advertising();
+  else S3XY_LOG("BLE idle; advertising disabled");
 }
 
 void s3xy_loop() {
@@ -192,6 +201,24 @@ void s3xy_loop() {
 
 bool s3xy_ready() {
   return g_connected && g_subscribed;
+}
+
+bool s3xy_connected() { return g_connected; }
+bool s3xy_initialized() { return g_initialized; }
+
+void s3xy_start_advertising() {
+  g_advertiseRequested = true;
+  if (!g_connected) BLEDevice::startAdvertising();
+}
+
+void s3xy_stop_advertising() {
+  g_advertiseRequested = false;
+  BLEDevice::getAdvertising()->stop();
+}
+
+void s3xy_disconnect() {
+  s3xy_stop_advertising();
+  if (g_connected && g_server) g_server->disconnect(g_connId.load());
 }
 
 void s3xy_send_single() {

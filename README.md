@@ -1,3 +1,21 @@
+# Experimental: BLE on demand
+
+This branch tests one virtual button, not multiple identities. Advertising is disabled on boot.
+Wire a normally open switch between GPIO4 and GND. Override S3XY_BUTTON_PIN if necessary.
+Test only while parked, using harmless assigned functions.
+
+- Open Add S3XY Button in the app, then send `a` in Serial Monitor (115200). This opens a 30-second pairing window, without sending an action. Send `s` to close it.
+- With pairing complete, send `p`, `d`, or `l` while idle to test the corresponding BLE packet independently of physical gesture recognition.
+- Physical single click waits 300 ms after release; double click requires a second press within the window; long press is 700 ms. Advertising starts at the first debounced press.
+- Each action waits for connection, subscription and the Commander's B6 initialization request. A 5-second timeout drops the action. After submission, allow 250 ms for transmission before disconnecting. No automatic action retry.
+- `i` prints status; `s` aborts. A button held at boot does not trigger a command.
+
+Log timings describe local events, not vehicle confirmation. If reconnect never produces B6, report the serial log; handshake behavior may differ for bonded reconnects. Verify actual actions in the app/car. If serial double click triggers single, investigate Commander configuration/protocol independently from GPIO gestures.
+
+Hardware compilation and Commander testing are still required. Original PlatformIO target is unchanged.
+
+---
+
 # 🟢 S3XY Virtual Button (ESP32)
 
 This is a simple ESP32 sketch that turns your dev board into a virtual *S3XY Button* — a BLE accessory that mimics Enhance Auto’s real button (`ENH_BTN`) device.
