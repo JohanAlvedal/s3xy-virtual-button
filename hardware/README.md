@@ -1,6 +1,6 @@
 # S3XY Slim Panel V1 – hardware
 
-Experimental DIY four-button panel for Tesla Model Y Juniper with S3XY Commander Gen 2. The firmware currently supports **one virtual button**; four independent virtual identities remain a research goal, not a working feature.
+Experimental DIY four-button panel for Tesla Model Y Juniper with S3XY Commander Gen 2. The firmware on branch `experiment/nimble-two-buttons` tries two independent virtual buttons (GPIO4 and GPIO5); this is not yet verified with a Commander.
 
 ## Printable panel
 

@@ -1,103 +1,201 @@
 #include <Arduino.h>
 #include "S3XYButton.h"
 
-// GPIO4 -> normally open switch -> GND.
-#ifndef S3XY_BUTTON_PIN
-#define S3XY_BUTTON_PIN 4
+// Each physical button is its own virtual S3XY Button (own BLE address + bond).
+// Wiring: GPIO -> normally open switch -> GND, internal pull-ups.
+#ifndef S3XY_BUTTON_PINS
+#define S3XY_BUTTON_PINS 4, 5
 #endif
+static const uint8_t PINS[] = {S3XY_BUTTON_PINS};
+constexpr uint8_t NUM_BUTTONS = sizeof(PINS) / sizeof(PINS[0]);
+static_assert(NUM_BUTTONS >= 1 && NUM_BUTTONS <= S3XY_MAX_IDENTITIES, "1..S3XY_MAX_IDENTITIES buttons");
+
 constexpr uint32_t DEBOUNCE_MS = 30, DOUBLE_MS = 300, LONG_MS = 700;
-constexpr uint32_t TIMEOUT_MS = 5000, FLUSH_MS = 250, PAIR_MS = 30000;
+constexpr uint32_t TIMEOUT_MS = 5000, FLUSH_MS = 250, PAIR_MS = 30000, CLOSE_MS = 500;
+
 enum class Mode { Idle, Pair, Gesture, Pending, Flush, Closing };
 enum class Action { Single, Double, Long };
-Mode mode = Mode::Idle;
-Action action = Action::Single;
-uint32_t started, pressedAt, releasedAt, changedAt, phaseAt;
-bool raw, stable, armed, held, second, waitingSecond;
-bool elapsed(uint32_t now, uint32_t then, uint32_t ms) { return now - then >= ms; }
 
-void closeSession() {
+struct Button {
+  bool raw = false, stable = false, armed = false;
+  uint32_t changedAt = 0;
+};
+static Button buttons[NUM_BUTTONS];
+
+// One BLE session at a time; it belongs to `owner`.
+static Mode mode = Mode::Idle;
+static Action action = Action::Single;
+static uint8_t owner = 0;
+static uint8_t serialTarget = 0;
+static uint32_t started = 0, phaseAt = 0, pressedAt = 0, releasedAt = 0;
+static bool held = false, second = false, waitingSecond = false;
+
+static bool elapsed(uint32_t now, uint32_t then, uint32_t ms) {
+  return now - then >= ms;
+}
+static const char* actionName(Action a) {
+  return a == Action::Single ? "single" : a == Action::Double ? "double" : "long";
+}
+
+static void closeSession() {
   mode = Mode::Closing;
   phaseAt = millis();
   s3xy_disconnect();
 }
-void beginSession(Mode next) {
+
+static bool beginSession(uint8_t button, Mode next) {
+  if (!s3xy_select_identity(button)) {
+    Serial.printf("[%lu ms] Could not switch to button %u (BLE busy)\n", millis(), button + 1);
+    return false;
+  }
+  owner = button;
   started = millis();
   mode = next;
   s3xy_start_advertising();
-  Serial.printf("[%lu ms] Advertising requested\n", started);
+  Serial.printf("[%lu ms] Button %u: advertising requested\n", started, button + 1);
+  return true;
 }
-void queueAction(Action a) {
+
+static void queueAction(Action a) {
   action = a;
   mode = Mode::Pending;
-  Serial.printf("[%lu ms] Gesture: %s\n", millis(),
-    a == Action::Single ? "single" : a == Action::Double ? "double" : "long");
+  Serial.printf("[%lu ms] Button %u gesture: %s\n", millis(), owner + 1, actionName(a));
 }
+
+static void printHelp() {
+  Serial.printf("Buttons: %u. Serial: 1-%u = choose button, a = pair window, p/d/l = single/double/long,\n",
+                NUM_BUTTONS, NUM_BUTTONS);
+  Serial.println("         s = stop, i = status, f = forget bonds of chosen button");
+}
+
+static void onPress(uint8_t b, uint32_t now) {
+  if (mode == Mode::Idle) {
+    if (!beginSession(b, Mode::Gesture)) return;
+    pressedAt = now;
+    held = true;
+    second = false;
+    waitingSecond = false;
+  } else if (mode == Mode::Gesture && b == owner && waitingSecond && !elapsed(now, releasedAt, DOUBLE_MS)) {
+    second = true;
+    waitingSecond = false;
+    held = true;
+    pressedAt = now;
+  } else {
+    Serial.printf("[%lu ms] Button %u press ignored (session for button %u busy)\n", now, b + 1, owner + 1);
+  }
+}
+
+static void onRelease(uint8_t b, uint32_t now) {
+  if (mode != Mode::Gesture || b != owner || !held) return;
+  held = false;
+  if (elapsed(now, pressedAt, LONG_MS)) queueAction(Action::Long);
+  else if (second) queueAction(Action::Double);
+  else {
+    waitingSecond = true;
+    releasedAt = now;
+  }
+}
+
 void setup() {
-  pinMode(S3XY_BUTTON_PIN, INPUT_PULLUP);
-  s3xy_begin("ENH_BTN", false);
-  raw = stable = digitalRead(S3XY_BUTTON_PIN) == LOW;
-  armed = !stable;
-  changedAt = millis();
-  Serial.println("Idle. GPIO4 switch or serial: a=pair, p=single, d=double, l=long, s=stop, i=status");
+  Serial.begin(115200);
+  uint32_t end = millis() + 1500;
+  while (!Serial && millis() < end) delay(10);
+
+  for (uint8_t i = 0; i < NUM_BUTTONS; ++i) {
+    pinMode(PINS[i], INPUT_PULLUP);
+    Button& btn = buttons[i];
+    btn.raw = btn.stable = digitalRead(PINS[i]) == LOW;
+    btn.armed = !btn.stable;  // a button held at boot does nothing until released
+    btn.changedAt = millis();
+  }
+  s3xy_begin(NUM_BUTTONS, "ENH_BTN");
+  s3xy_print_identities();
+  printHelp();
 }
+
 void loop() {
   s3xy_loop();
   uint32_t now = millis();
-  bool sample = digitalRead(S3XY_BUTTON_PIN) == LOW;
-  if (sample != raw) { raw = sample; changedAt = now; }
-  if (raw != stable && elapsed(now, changedAt, DEBOUNCE_MS)) {
-    stable = raw;
-    if (!stable && !armed) armed = true;
-    if (stable && armed) {
-      if (mode == Mode::Idle) {
-        beginSession(Mode::Gesture);
-        pressedAt = now;
-        held = true; second = false; waitingSecond = false;
-      } else if (mode == Mode::Gesture && waitingSecond && !elapsed(now, releasedAt, DOUBLE_MS)) {
-        second = true; waitingSecond = false; held = true; pressedAt = now;
-      }
-    } else if (!stable && mode == Mode::Gesture && held) {
-      held = false;
-      if (elapsed(now, pressedAt, LONG_MS)) queueAction(Action::Long);
-      else if (second) queueAction(Action::Double);
-      else { waitingSecond = true; releasedAt = now; }
+
+  for (uint8_t i = 0; i < NUM_BUTTONS; ++i) {
+    Button& btn = buttons[i];
+    bool sample = digitalRead(PINS[i]) == LOW;
+    if (sample != btn.raw) {
+      btn.raw = sample;
+      btn.changedAt = now;
+    }
+    if (btn.raw != btn.stable && elapsed(now, btn.changedAt, DEBOUNCE_MS)) {
+      btn.stable = btn.raw;
+      if (!btn.stable && !btn.armed) btn.armed = true;
+      if (btn.stable && btn.armed) onPress(i, now);
+      else if (!btn.stable) onRelease(i, now);
     }
   }
+
   if (mode == Mode::Gesture) {
-    if (held && elapsed(now, pressedAt, LONG_MS)) { held = false; queueAction(Action::Long); }
-    else if (waitingSecond && !raw && elapsed(now, releasedAt, DOUBLE_MS)) queueAction(Action::Single);
-    else if (waitingSecond && elapsed(now, releasedAt, DOUBLE_MS + DEBOUNCE_MS)) queueAction(Action::Single);
+    bool ownerRaw = buttons[owner].raw;
+    if (held && elapsed(now, pressedAt, LONG_MS)) {
+      held = false;
+      queueAction(Action::Long);
+    } else if (waitingSecond && !ownerRaw && elapsed(now, releasedAt, DOUBLE_MS)) {
+      queueAction(Action::Single);
+    } else if (waitingSecond && elapsed(now, releasedAt, DOUBLE_MS + DEBOUNCE_MS)) {
+      queueAction(Action::Single);
+    }
   }
+
   while (Serial.available()) {
     char c = Serial.read();
-    if (c == 's') closeSession();
-    else if (c == 'i') Serial.printf("mode=%d connected=%d subscribed=%d initialized=%d\n",
-      int(mode), s3xy_connected(), s3xy_ready(), s3xy_initialized());
-    else if (mode == Mode::Idle) {
-      if (c == 'a') beginSession(Mode::Pair);
-      else if (c == 'p' || c == 'd' || c == 'l') {
-        beginSession(Mode::Pending);
-        queueAction(c == 'p' ? Action::Single : c == 'd' ? Action::Double : Action::Long);
+    if (c == 's') {
+      if (mode != Mode::Idle) closeSession();
+    } else if (c == 'i') {
+      Serial.printf("mode=%d chosen=%u active=%u connected=%d subscribed=%d initialized=%d encrypted=%d\n",
+                    int(mode), serialTarget + 1, s3xy_identity() + 1, s3xy_connected(), s3xy_ready(),
+                    s3xy_initialized(), s3xy_encrypted());
+      s3xy_print_identities();
+    } else if (c == 'h' || c == '?') {
+      printHelp();
+    } else if (c >= '1' && c < '1' + NUM_BUTTONS) {
+      serialTarget = c - '1';
+      Serial.printf("Serial commands now act on button %u\n", serialTarget + 1);
+    } else if (mode == Mode::Idle) {
+      if (c == 'a') {
+        if (beginSession(serialTarget, Mode::Pair))
+          Serial.printf("Pair window open for button %u (%lu s)\n", serialTarget + 1, PAIR_MS / 1000);
+      } else if (c == 'p' || c == 'd' || c == 'l') {
+        if (beginSession(serialTarget, Mode::Pending))
+          queueAction(c == 'p' ? Action::Single : c == 'd' ? Action::Double : Action::Long);
+      } else if (c == 'f') {
+        Serial.printf("Forget bonds of button %u: %s\n", serialTarget + 1,
+                      s3xy_forget_identity(serialTarget) ? "done" : "failed (busy)");
       }
     }
   }
+
   now = millis();
   if (mode == Mode::Pending) {
     if (elapsed(now, started, TIMEOUT_MS)) {
-      Serial.println("Timeout: command dropped, no retry"); closeSession();
+      Serial.printf("[%lu ms] Timeout: button %u command dropped (connected=%d subscribed=%d B6=%d)\n", now,
+                    owner + 1, s3xy_connected(), s3xy_ready(), s3xy_initialized());
+      closeSession();
     } else if (s3xy_ready() && s3xy_initialized()) {
       if (action == Action::Single) s3xy_send_single();
       else if (action == Action::Double) s3xy_send_double();
       else s3xy_send_long();
-      Serial.printf("Notification submitted after %lu ms (not delivery confirmation)\n", millis() - started);
-      mode = Mode::Flush; phaseAt = millis();
+      Serial.printf("[%lu ms] Button %u %s submitted after %lu ms (not delivery confirmation)\n", millis(),
+                    owner + 1, actionName(action), millis() - started);
+      mode = Mode::Flush;
+      phaseAt = millis();
     }
-  } else if (mode == Mode::Flush && elapsed(now, phaseAt, FLUSH_MS)) closeSession();
-  else if (mode == Mode::Pair && elapsed(now, started, PAIR_MS)) closeSession();
-  else if (mode == Mode::Closing && !s3xy_connected() && elapsed(now, phaseAt, 500)) {
+  } else if (mode == Mode::Flush && elapsed(now, phaseAt, FLUSH_MS)) {
+    closeSession();
+  } else if (mode == Mode::Pair && elapsed(now, started, PAIR_MS)) {
+    Serial.println("Pair window closed");
+    closeSession();
+  } else if (mode == Mode::Closing && !s3xy_connected() && elapsed(now, phaseAt, CLOSE_MS)) {
     s3xy_stop_advertising();
     mode = Mode::Idle;
-    Serial.println("Idle");
+    Serial.printf("[%lu ms] Idle\n", millis());
   }
   delay(2);
 }

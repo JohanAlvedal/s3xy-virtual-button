@@ -1,20 +1,19 @@
-# Experimental: BLE on demand
+# Experimental: two virtual buttons on one ESP32 (NimBLE)
 
-This branch tests one virtual button, not multiple identities. Advertising is disabled on boot.
-Wire a normally open switch between GPIO4 and GND. Override S3XY_BUTTON_PIN if necessary.
-Test only while parked, using harmless assigned functions.
+This branch tests whether one ESP32-C3 can appear as **several separate S3XY Buttons**. It is untested on hardware.
 
-- Open Add S3XY Button in the app, then send `a` in Serial Monitor (115200). This opens a 30-second pairing window, without sending an action. Send `s` to close it.
-- With pairing complete, send `p`, `d`, or `l` while idle to test the corresponding BLE packet independently of physical gesture recognition.
-- Physical single click waits 300 ms after release; double click requires a second press within the window; long press is 700 ms. Advertising starts at the first debounced press.
-- Each action waits for connection, subscription and the Commander's B6 initialization request. A 5-second timeout drops the action. After submission, allow 250 ms for transmission before disconnecting. No automatic action retry.
-- `i` prints status; `s` aborts. A button held at boot does not trigger a command.
+- Each physical button (default GPIO4 and GPIO5, switch to GND, internal pull-ups) is its own virtual button with its own static random BLE address, its own 10-byte ID and its own bond.
+- Nothing advertises at boot. A press advertises only that button's identity, waits for connection + notifications + the Commander's B6 request, sends the gesture, waits 250 ms and disconnects. Presses on other buttons during a session are ignored and logged.
+- Bonds are kept apart by tagging the Commander's address with the button number inside NimBLE's bond store, so pairing button 2 does not overwrite button 1.
+- Gestures: single (300 ms double-click window after release), double, long (700 ms). Debounce 30 ms, timeout 5 s.
+- Change pins with `-DS3XY_BUTTON_PINS=4,5,6,7` in `platformio.ini` (up to 4).
 
-Log timings describe local events, not vehicle confirmation. If reconnect never produces B6, report the serial log; handshake behavior may differ for bonded reconnects. Verify actual actions in the app/car. If serial double click triggers single, investigate Commander configuration/protocol independently from GPIO gestures.
+Serial Monitor (115200): `1`/`2` choose button for serial commands, `a` 30 s pair window, `p`/`d`/`l` single/double/long, `s` stop, `i` status and addresses, `f` forget the chosen button's bonds.
 
-Hardware compilation and Commander testing are still required. Original PlatformIO target is unchanged.
+Build and flash: `pio run -e esp32c3_supermini -t upload`, then `pio device monitor`. Switching from the Bluedroid firmware changes the BLE address, so remove the old virtual button in the S3XY app and pair again.
 
 ---
+
 
 # 🟢 S3XY Virtual Button (ESP32)
 
