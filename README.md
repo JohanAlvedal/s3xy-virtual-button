@@ -1,18 +1,18 @@
-# Experimental: two virtual buttons on one ESP32 (NimBLE)
+# Experimental: four virtual buttons on one ESP32 (NimBLE)
 
-This branch tests whether one ESP32-C3 can appear as **several separate S3XY Buttons**. It is untested on hardware.
+This branch tests whether one ESP32-C3 can appear as **several separate S3XY Buttons**. The two-button version worked in the car (2026-12-01); this branch extends it to four buttons and is not yet tested on hardware.
 
-- Each physical button (default GPIO4 and GPIO5, switch to GND, internal pull-ups) is its own virtual button with its own static random BLE address, its own 10-byte ID and its own bond.
+- Each physical button (default GPIO4, GPIO5, GPIO6 and GPIO7, switch to GND, internal pull-ups) is its own virtual button with its own static random BLE address, its own 10-byte ID and its own bond.
 - Nothing advertises at boot. A press advertises only that button's identity, waits for connection + notifications + the Commander's B6 request, sends the gesture, waits 250 ms and disconnects. Presses on other buttons during a session are ignored and logged.
-- Bonds are kept apart by tagging the Commander's address with the button number inside NimBLE's bond store, so pairing button 2 does not overwrite button 1.
+- Bonds are kept apart by tagging the Commander's address with the button number inside NimBLE's bond store, so pairing one button does not overwrite another. The IDs are `SABRINASN1` … `SABRINASN4`.
 - Gestures: single (300 ms double-click window after release), double, long (700 ms). Debounce 30 ms, connect timeout 15 s (`-DS3XY_TIMEOUT_MS`).
-- Change pins with `-DS3XY_BUTTON_PINS=4,5,6,7` in `platformio.ini` (up to 4).
+- Change pins with `-DS3XY_BUTTON_PINS=...` in `platformio.ini` (1 to 4 pins, e.g. `4,5` for the two-button build).
 
-Serial Monitor (115200): `1`/`2` choose button for serial commands, `a` 30 s pair/listen window (`p`/`d`/`l` inside it send on the open connection), `p`/`d`/`l` single/double/long, `s` stop, `i` status and addresses, `f` forget the chosen button's bonds, `L` print the log saved in flash, `C` clear it.
+Serial Monitor (115200): `1`-`4` choose button for serial commands, `a` 30 s pair/listen window (`p`/`d`/`l` inside it send on the open connection), `p`/`d`/`l` single/double/long, `s` stop, `i` status and addresses, `f` forget the chosen button's bonds, `L` print the log saved in flash, `C` clear it.
 
 The log is also kept in flash (LittleFS, last ~32-64 KB, saved after every press), so a test on plain USB power in the car can be read out later with `L`. A normal upload keeps it; `pio run -t erase` removes it together with the bonds.
 
-Build and flash: `pio run -e esp32c3_supermini -t upload`, then `pio device monitor`. Switching from the Bluedroid firmware changes the BLE address, so remove the old virtual button in the S3XY app and pair again.
+Build and flash: `pio run -e esp32c3_supermini -t upload`, then `pio device monitor`. Switching from the Bluedroid firmware changes the BLE address, so remove the old virtual button in the S3XY app and pair again. Coming from the two-button build, buttons 1 and 2 keep their address and bond; only buttons 3 and 4 need pairing (`3` `a`, then `4` `a`, pairing each in the S3XY app while its window is open).
 
 ---
 

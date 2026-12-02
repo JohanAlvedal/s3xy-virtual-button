@@ -5,7 +5,7 @@
 // Each physical button is its own virtual S3XY Button (own BLE address + bond).
 // Wiring: GPIO -> normally open switch -> GND, internal pull-ups.
 #ifndef S3XY_BUTTON_PINS
-#define S3XY_BUTTON_PINS 4, 5
+#define S3XY_BUTTON_PINS 4, 5, 6, 7
 #endif
 static const uint8_t PINS[] = {S3XY_BUTTON_PINS};
 constexpr uint8_t NUM_BUTTONS = sizeof(PINS) / sizeof(PINS[0]);
