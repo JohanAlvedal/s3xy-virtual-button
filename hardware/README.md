@@ -1,5 +1,11 @@
 # S3XY Slim Panel V1 – hardware
 
+## Senaste: S3XY panel C2 (prototyp)
+
+Aktuell design ligger i [button-panel/S3XY_panel_V2/](button-panel/S3XY_panel_V2/): lösa kåpor med försänkta S/3/X/Y, ESP32-C3 Super Mini inne i panelen (USB-C ut på bakre långsidan), allt monterat i bottendelen och överdelen snäppt + skruvad (M2). Testmodell med 2 knappar och hel panel med 4 knappar. Se [README](button-panel/S3XY_panel_V2/README.md) för utskrift och montering.
+
+Tidigare iterationer finns i [button-panel/arkiv/](button-panel/arkiv/). V1 nedan är originalet.
+
 Experimental DIY four-button panel for Tesla Model Y Juniper with S3XY Commander Gen 2. The firmware on branch `experiment/nimble-two-buttons` tries two independent virtual buttons (GPIO4 and GPIO5); this is not yet verified with a Commander.
 
 ## Printable panel
